@@ -26,6 +26,8 @@ pub enum Progress {
     Queue(i64),
     /// The account already holds a seat (`app_id` of what runs there); answer on `reply`.
     Conflict { app_id: String, reply: Sender<Takeover> },
+    /// The public catalog lists a game whose store license is not yet in the GFN library.
+    OwnershipRequired { store: String, reply: Sender<bool> },
     /// What the server agreed to stream and where from; sent once, just before `Started`.
     Profile(Profile),
     Started,
@@ -113,6 +115,8 @@ pub struct Launch {
     pub catalog_app_id: Value,
     pub title: String,
     pub scope: Value,
+    pub store: String,
+    pub public_catalog: bool,
     pub settings: StreamSettings,
 }
 
@@ -163,6 +167,59 @@ fn run(core: &CoreClient, runtime: MediaRuntime, launch: &Launch, quit: &AtomicB
     let release = |method: &str, params: Value, secs: u64| {
         core.request(method, params, Duration::from_secs(secs)).map_err(|e| format!("{method}: {e}"))
     };
+
+    // The public Store catalog is broader than the user's personal library. Inspect the exact
+    // store version before asking GFN for a seat, and only add it after the user confirms they
+    // already own/claimed that license in the selected store.
+    if launch.public_catalog {
+        let params = json!({
+            "appId": launch.catalog_app_id,
+            "variantId": launch.variant,
+            "scope": launch.scope,
+        });
+        let mut inspection = call("catalog.launch.inspect", params.clone(), 30)?;
+        let mut status = inspection["decision"]["status"].as_str().unwrap_or("metadata_unconfirmed").to_owned();
+
+        if status == "ownership_required" {
+            let (reply, answer) = channel();
+            send(Progress::OwnershipRequired { store: launch.store.clone(), reply });
+            if !answer.recv().unwrap_or(false) {
+                return Ok(());
+            }
+            let mut mutation = params.clone();
+            mutation["confirmedExistingLicense"] = json!(true);
+            let added = call("catalog.ownership.add", mutation, 45)?;
+            if added["reconciliation"] != "confirmed" {
+                return Err(added["message"].as_str().unwrap_or(
+                    "GeForce NOW could not confirm that the game was added to your library. Refresh the catalog and try again."
+                ).to_owned());
+            }
+            let selected = call("catalog.ownership.select", params.clone(), 45)?;
+            if selected["reconciliation"] != "confirmed" {
+                return Err(selected["message"].as_str().unwrap_or(
+                    "The store version was added, but GeForce NOW could not confirm it as the selected version."
+                ).to_owned());
+            }
+            inspection = call("catalog.launch.inspect", params.clone(), 30)?;
+            status = inspection["decision"]["status"].as_str().unwrap_or("metadata_unconfirmed").to_owned();
+        } else if status == "selection_required" {
+            let selected = call("catalog.ownership.select", params.clone(), 45)?;
+            if selected["reconciliation"] != "confirmed" {
+                return Err(selected["message"].as_str().unwrap_or(
+                    "GeForce NOW could not confirm the selected store version."
+                ).to_owned());
+            }
+            inspection = call("catalog.launch.inspect", params.clone(), 30)?;
+            status = inspection["decision"]["status"].as_str().unwrap_or("metadata_unconfirmed").to_owned();
+        }
+
+        if status != "ready" {
+            return Err(inspection["decision"]["message"].as_str().unwrap_or(
+                "GeForce NOW could not confirm that this game is ready to launch. Refresh the catalog and try again."
+            ).to_owned());
+        }
+    }
+
     let (events_tx, engine_events) = channel();
     let mut engine = Engine::with_media_runtime(events_tx, runtime);
     let ready = engine_call(&mut engine, json!({"type": "hello", "protocolVersion": ENGINE_PROTOCOL_VERSION}))?;
