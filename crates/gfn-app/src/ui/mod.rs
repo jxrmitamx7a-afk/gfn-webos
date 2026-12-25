@@ -105,6 +105,7 @@ enum Action {
     OpenKeyboard,
     EndSession,
     Takeover(Takeover),
+    Ownership(bool),
     Bluetooth(Command),
     SignOut,
     Exit,
@@ -165,6 +166,8 @@ pub struct App {
     settings_focus: usize,
     /// The conflict question the session thread is waiting on.
     takeover: Option<Sender<Takeover>>,
+    /// The public-catalog ownership confirmation awaited by the session worker.
+    ownership: Option<Sender<bool>>,
     /// The stream statistics panel; kept across sessions.
     stats_visible: bool,
     profile: Option<Profile>,
@@ -224,6 +227,7 @@ impl App {
             settings_path,
             settings_focus: 0,
             takeover: None,
+            ownership: None,
             stats_visible: false,
             profile: None,
             stats: None,
@@ -489,6 +493,22 @@ impl App {
                     *queue = Some(position);
                 }
             }
+            Progress::OwnershipRequired { store, reply } => {
+                if self.quitting {
+                    let _ = reply.send(false);
+                    return;
+                }
+                self.ownership = Some(reply);
+                self.menu = Some(Menu::new(
+                    "Confirm store ownership",
+                    format!("GeForce NOW does not show this game in your library. Have you already claimed or purchased it on {store}? Confirm only if this game is in your {store} account. This does not grant the game."),
+                    vec![
+                        ("Yes, I own this game".into(), Action::Ownership(true)),
+                        ("Cancel".into(), Action::Ownership(false)),
+                    ],
+                    Action::Ownership(false),
+                ));
+            }
             Progress::Conflict { app_id, reply } => {
                 if self.quitting {
                     let _ = reply.send(Takeover::Cancel);
@@ -536,6 +556,7 @@ impl App {
                 self.bluetooth.send(Command::Streaming(false));
                 self.session = None;
                 self.takeover = None;
+                self.ownership = None;
                 self.profile = None;
                 self.stats = None;
                 self.close_keyboard();
@@ -770,6 +791,14 @@ impl App {
                     self.screen = Screen::Ending("Cancelling".into());
                 }
             }
+            Action::Ownership(confirmed) => {
+                if let Some(reply) = self.ownership.take() {
+                    let _ = reply.send(confirmed);
+                }
+                if !confirmed {
+                    self.screen = Screen::Ending("Cancelling".into());
+                }
+            }
             Action::Bluetooth(command) => self.bluetooth.send(command),
             Action::SignOut => {
                 if let Some(sign_out) = self.sign_out.take()
@@ -800,6 +829,8 @@ impl App {
             catalog_app_id: game.app_id.clone(),
             title: game.title.clone(),
             scope: self.scope.clone(),
+            store: variant.store.clone(),
+            public_catalog: self.catalog_mode,
             settings: self.stream_settings.clone(),
         };
         println!("launching {} ({} variant {})", game.title, variant.store, variant.id);
