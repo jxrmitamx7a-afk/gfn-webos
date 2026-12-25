@@ -354,6 +354,9 @@ impl App {
         if let Some(reply) = self.takeover.take() {
             let _ = reply.send(Takeover::Cancel);
         }
+        if let Some(reply) = self.ownership.take() {
+            let _ = reply.send(false);
+        }
         match &self.session {
             Some(handle) => {
                 handle.end();
@@ -781,6 +784,9 @@ impl App {
                 }
                 if let Some(reply) = self.takeover.take() {
                     let _ = reply.send(Takeover::Cancel);
+                }
+                if let Some(reply) = self.ownership.take() {
+                    let _ = reply.send(false);
                 }
             }
             Action::Takeover(choice) => {
