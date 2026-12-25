@@ -242,6 +242,8 @@ const MAX_GAMES: usize = 1000;
 
 /// Fetch one public Store page away from the UI thread. Cursors are opaque and passed back unchanged.
 pub fn store_page(core: Arc<CoreClient>, cursor: String, search: String, append: bool, updates: Updates) {
+    // Keep a second sender for the thread-spawn failure path; the worker owns the original.
+    let updates_on_error = updates.clone();
     let spawned = std::thread::Builder::new().name("gfn-store-catalog".into()).spawn(move || {
         let result = core.request("catalog.store.list", json!({"limit": PAGE, "cursor": cursor, "searchQuery": search}), Duration::from_secs(60))
             .map_err(|error| format!("Public catalog: {error}"));
@@ -256,7 +258,7 @@ pub fn store_page(core: Arc<CoreClient>, cursor: String, search: String, append:
             Err(error) => { let _ = updates.send(Update::CatalogFailed(error)); }
         }
     });
-    if let Err(error) = spawned { let _ = updates.send(Update::CatalogFailed(format!("Could not start catalog request: {error}"))); }
+    if let Err(error) = spawned { let _ = updates_on_error.send(Update::CatalogFailed(format!("Could not start catalog request: {error}"))); }
 }
 
 fn library(call: &Call<'_>) -> Result<Vec<Game>, String> {
