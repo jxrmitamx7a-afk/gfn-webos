@@ -32,13 +32,14 @@ const ART_MARGIN_ROWS: usize = 3;
 pub(super) enum Header {
     /// Only while a newer release is published.
     Update,
+    Catalog,
     Settings,
     Controllers,
     Account,
 }
 
-const HEADER: [Header; 3] = [Header::Settings, Header::Controllers, Header::Account];
-const HEADER_WITH_UPDATE: [Header; 4] = [Header::Update, Header::Settings, Header::Controllers, Header::Account];
+const HEADER: [Header; 4] = [Header::Catalog, Header::Settings, Header::Controllers, Header::Account];
+const HEADER_WITH_UPDATE: [Header; 5] = [Header::Update, Header::Catalog, Header::Settings, Header::Controllers, Header::Account];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -150,6 +151,22 @@ impl Library {
         self.detail = None;
         self.view.clear();
         self.refresh();
+    }
+
+    pub(super) fn append_games(&mut self, games: Vec<Game>) {
+        self.games.extend(games);
+        self.refresh();
+    }
+
+    pub(super) fn query_text(&self) -> &str { &self.query }
+
+    pub(super) fn clear_search(&mut self) {
+        self.query.clear();
+        self.refresh();
+    }
+
+    pub(super) fn near_end(&self) -> bool {
+        !self.view.is_empty() && self.selected + 12 >= self.view.len()
     }
 
     /// Forgets the signed-out account's games and the search over them; artwork stays cached by
@@ -399,6 +416,7 @@ impl App {
             Outcome::Type => self.open_keyboard(),
             Outcome::Exit => self.menu = Some(exit_menu()),
         }
+        if self.catalog_mode && self.library.near_end() { self.request_catalog_next(); }
     }
 
     /// Green on the remote, or X / Square on a controller.
@@ -433,6 +451,7 @@ impl App {
             }
             _ => return,
         }
+        if self.catalog_mode && self.keyboard.is_none() { self.restart_catalog_search(); }
         self.dirty = true;
     }
 
@@ -452,6 +471,7 @@ impl App {
             .rev()
             .map(|&button| {
                 let label = match (button, self.controllers.connected()) {
+                    (Header::Catalog, _) => if self.catalog_mode { "My games" } else { "Catalog" }.to_owned(),
                     (Header::Account, _) if self.user.is_empty() => "Account".to_owned(),
                     (Header::Account, _) => self.user.clone(),
                     (Header::Controllers, n @ 1..) => n.to_string(),
@@ -516,6 +536,7 @@ impl App {
 
     pub(super) fn open_header(&mut self, button: Header) {
         match button {
+            Header::Catalog => self.toggle_catalog(),
             Header::Settings => {
                 self.settings_focus = 0;
                 self.screen = Screen::Settings;
@@ -639,6 +660,7 @@ impl App {
             let focused = self.library.focus == Focus::Header(index) && !menu_open;
             match kind {
                 Header::Update => icon_button(p, window, rect, Icon::Update, &label, focused, ACCENT),
+                Header::Catalog => button(p, window, rect, &label, focused),
                 Header::Settings => icon_button(p, window, rect, Icon::Cog, &label, focused, TEXT),
                 Header::Controllers => icon_button(p, window, rect, Icon::Controller, &label, focused, TEXT),
                 Header::Account => button(p, window, rect, &label, focused),
@@ -662,13 +684,17 @@ impl App {
         }
         let (shown, total) = (self.library.view.len(), self.library.games.len());
         if total > 0 {
-            let count = if shown == total { format!("{total} games") } else { format!("{shown} of {total} games") };
+            let count = if self.catalog_mode {
+                self.catalog_total.map_or_else(|| format!("{total} loaded"), |available| format!("{total} of {available} available"))
+            } else if shown == total { format!("{total} games") } else { format!("{shown} of {total} games") };
             let bar = Rect::new(0.0, TOOLBAR_Y, 0.0, TOOLBAR_H);
             p.text(window, &count, CANVAS_W - MARGIN, text_top(bar, TOOL_SIZE), TOOL_SIZE, DIM, false, Align::Right);
         }
         if total == 0 {
-            p.text(window, "Your library is empty", CANVAS_W / 2.0, 440.0, 44.0, TEXT, true, Align::Center);
-            p.text(window, "Add games at play.geforcenow.com and they will show up here.", CANVAS_W / 2.0, 510.0, 30.0, DIM, false, Align::Center);
+            let title = if self.catalog_mode { if self.catalog_loading { "Loading public catalog…" } else { "No games found" } } else { "Your library is empty" };
+            let subtitle = if self.catalog_mode { "The public GeForce NOW Store catalog will appear here." } else { "Add games at play.geforcenow.com and they will show up here." };
+            p.text(window, title, CANVAS_W / 2.0, 440.0, 44.0, TEXT, true, Align::Center);
+            p.text(window, subtitle, CANVAS_W / 2.0, 510.0, 30.0, DIM, false, Align::Center);
             return;
         }
         if shown == 0 {

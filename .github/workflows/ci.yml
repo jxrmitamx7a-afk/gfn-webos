@@ -1,11 +1,10 @@
-# Tests on every push to main and every pull request; a vX.Y.Z tag also builds the .ipk and
-# attaches it to a draft release. Everything runs in the toolchain image from docker/Dockerfile,
-# tagged by that file's hash so it is rebuilt only when the file changes.
+# Tests on every push to main and the catalog feature branch, and every pull request.
+# A vX.Y.Z tag also builds the .ipk and attaches it to a draft release.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/public-catalog]
     tags: ["v*"]
   pull_request:
 
@@ -63,7 +62,7 @@ jobs:
       - run: cargo test --manifest-path vendor/OpenNOW/native/opennow-core/Cargo.toml --target-dir target/opennow-core-host
 
   ipk:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/feature/public-catalog'
     needs: [image, test]
     runs-on: ubuntu-24.04
     container:
@@ -82,8 +81,8 @@ jobs:
             target
           key: ipk-${{ hashFiles('docker/Dockerfile', 'Cargo.lock') }}
           restore-keys: ipk-${{ hashFiles('docker/Dockerfile') }}-
-      # The package version comes from appinfo.json; webOS wants exactly three numbers.
       - name: Take the version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -108,6 +107,7 @@ jobs:
           if-no-files-found: error
 
   release:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: ipk
     runs-on: ubuntu-24.04
     permissions:
@@ -116,7 +116,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ipk
-      # A draft: nothing is public until it is published by hand.
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

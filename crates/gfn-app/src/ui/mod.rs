@@ -105,6 +105,7 @@ enum Action {
     OpenKeyboard,
     EndSession,
     Takeover(Takeover),
+    Ownership(bool),
     Bluetooth(Command),
     SignOut,
     Exit,
@@ -142,6 +143,13 @@ pub struct App {
     screen: Screen,
     menu: Option<Menu>,
     library: Library,
+    /// Personal games remain intact while the public Store catalog is displayed.
+    personal_games: Vec<Game>,
+    catalog_mode: bool,
+    catalog_cursor: String,
+    catalog_has_next: bool,
+    catalog_loading: bool,
+    catalog_total: Option<u64>,
     core: Option<Arc<CoreClient>>,
     scope: Value,
     user: String,
@@ -158,6 +166,8 @@ pub struct App {
     settings_focus: usize,
     /// The conflict question the session thread is waiting on.
     takeover: Option<Sender<Takeover>>,
+    /// The public-catalog ownership confirmation awaited by the session worker.
+    ownership: Option<Sender<bool>>,
     /// The stream statistics panel; kept across sessions.
     stats_visible: bool,
     profile: Option<Profile>,
@@ -196,6 +206,12 @@ impl App {
             screen: Screen::Starting("Starting".into()),
             menu: None,
             library,
+            personal_games: Vec::new(),
+            catalog_mode: false,
+            catalog_cursor: String::new(),
+            catalog_has_next: false,
+            catalog_loading: false,
+            catalog_total: None,
             core: None,
             scope: Value::Null,
             user: String::new(),
@@ -211,6 +227,7 @@ impl App {
             settings_path,
             settings_focus: 0,
             takeover: None,
+            ownership: None,
             stats_visible: false,
             profile: None,
             stats: None,
@@ -337,6 +354,9 @@ impl App {
         if let Some(reply) = self.takeover.take() {
             let _ = reply.send(Takeover::Cancel);
         }
+        if let Some(reply) = self.ownership.take() {
+            let _ = reply.send(false);
+        }
         match &self.session {
             Some(handle) => {
                 handle.end();
@@ -358,6 +378,19 @@ impl App {
         self.dirty = true;
         match update {
             Update::Account(progress) => self.account(progress),
+            Update::Catalog { games, cursor, has_next, total_count, append } => {
+                if append { self.library.append_games(games); } else { self.library.set_games(games); }
+                self.catalog_cursor = cursor;
+                self.catalog_has_next = has_next;
+                self.catalog_total = total_count;
+                self.catalog_loading = false;
+                self.dirty = true;
+            }
+            Update::CatalogFailed(message) => {
+                self.catalog_loading = false;
+                self.notice = Some((message, Instant::now() + NOTICE_FOR));
+                self.dirty = true;
+            }
             Update::Art { url, pixels } => match pixels {
                 Some(pixels) => {
                     self.library.pending.insert(url, pixels);
@@ -395,6 +428,8 @@ impl App {
                 self.screen = Screen::Starting("Loading your library".into());
             }
             account::Progress::Library(games) => {
+                self.personal_games = games.clone();
+                self.catalog_mode = false;
                 self.library.set_games(games);
                 self.screen = Screen::Library;
             }
@@ -410,6 +445,43 @@ impl App {
         }
     }
 
+    fn toggle_catalog(&mut self) {
+        if self.catalog_mode {
+            self.catalog_mode = false;
+            self.catalog_loading = false;
+            self.library.set_games(self.personal_games.clone());
+            self.dirty = true;
+            return;
+        }
+        self.catalog_mode = true;
+        self.catalog_cursor.clear();
+        self.catalog_has_next = false;
+        self.catalog_total = None;
+        self.catalog_loading = true;
+        self.library.clear_search();
+        self.library.set_games(Vec::new());
+        if let Some(core) = self.core.clone() {
+            account::store_page(core, String::new(), String::new(), false, self.updates.clone());
+        } else { self.catalog_loading = false; }
+        self.dirty = true;
+    }
+
+    fn request_catalog_next(&mut self) {
+        if !self.catalog_mode || self.catalog_loading || !self.catalog_has_next || self.catalog_cursor.is_empty() { return; }
+        let Some(core) = self.core.clone() else { return };
+        self.catalog_loading = true;
+        account::store_page(core, self.catalog_cursor.clone(), self.library.query_text().to_owned(), true, self.updates.clone());
+    }
+
+    fn restart_catalog_search(&mut self) {
+        if !self.catalog_mode || self.catalog_loading { return; }
+        let Some(core) = self.core.clone() else { return };
+        self.catalog_cursor.clear();
+        self.catalog_has_next = false;
+        self.catalog_loading = true;
+        account::store_page(core, String::new(), self.library.query_text().to_owned(), false, self.updates.clone());
+    }
+
     fn session_progress(&mut self, progress: session::Progress, input: &mut InputCapture) {
         use session::Progress;
         match progress {
@@ -423,6 +495,22 @@ impl App {
                 if let Screen::Launching { queue, .. } = &mut self.screen {
                     *queue = Some(position);
                 }
+            }
+            Progress::OwnershipRequired { store, reply } => {
+                if self.quitting {
+                    let _ = reply.send(false);
+                    return;
+                }
+                self.ownership = Some(reply);
+                self.menu = Some(Menu::new(
+                    "Confirm store ownership",
+                    format!("GeForce NOW does not show this game in your library. Have you already claimed or purchased it on {store}? Confirm only if this game is in your {store} account. This does not grant the game."),
+                    vec![
+                        ("Yes, I own this game".into(), Action::Ownership(true)),
+                        ("Cancel".into(), Action::Ownership(false)),
+                    ],
+                    Action::Ownership(false),
+                ));
             }
             Progress::Conflict { app_id, reply } => {
                 if self.quitting {
@@ -471,6 +559,7 @@ impl App {
                 self.bluetooth.send(Command::Streaming(false));
                 self.session = None;
                 self.takeover = None;
+                self.ownership = None;
                 self.profile = None;
                 self.stats = None;
                 self.close_keyboard();
@@ -696,12 +785,23 @@ impl App {
                 if let Some(reply) = self.takeover.take() {
                     let _ = reply.send(Takeover::Cancel);
                 }
+                if let Some(reply) = self.ownership.take() {
+                    let _ = reply.send(false);
+                }
             }
             Action::Takeover(choice) => {
                 if let Some(reply) = self.takeover.take() {
                     let _ = reply.send(choice);
                 }
                 if choice == Takeover::Cancel {
+                    self.screen = Screen::Ending("Cancelling".into());
+                }
+            }
+            Action::Ownership(confirmed) => {
+                if let Some(reply) = self.ownership.take() {
+                    let _ = reply.send(confirmed);
+                }
+                if !confirmed {
                     self.screen = Screen::Ending("Cancelling".into());
                 }
             }
@@ -735,6 +835,8 @@ impl App {
             catalog_app_id: game.app_id.clone(),
             title: game.title.clone(),
             scope: self.scope.clone(),
+            store: variant.store.clone(),
+            public_catalog: self.catalog_mode,
             settings: self.stream_settings.clone(),
         };
         println!("launching {} ({} variant {})", game.title, variant.store, variant.id);
