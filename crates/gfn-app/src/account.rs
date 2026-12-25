@@ -240,6 +240,25 @@ fn signed_in_session(call: &Call<'_>, quit: &AtomicBool, send: &dyn Fn(Progress)
 const PAGE: u64 = 100;
 const MAX_GAMES: usize = 1000;
 
+/// Fetch one public Store page away from the UI thread. Cursors are opaque and passed back unchanged.
+pub fn store_page(core: Arc<CoreClient>, cursor: String, search: String, append: bool, updates: Updates) {
+    let spawned = std::thread::Builder::new().name("gfn-store-catalog".into()).spawn(move || {
+        let result = core.request("catalog.store.list", json!({"limit": PAGE, "cursor": cursor, "searchQuery": search}), Duration::from_secs(60))
+            .map_err(|error| format!("Public catalog: {error}"));
+        match result {
+            Ok(page) => {
+                let games = page["games"].as_array().into_iter().flatten().map(game).collect();
+                let cursor = page["nextCursor"].as_str().unwrap_or("").to_owned();
+                let has_next = page["hasNextPage"] == true;
+                let total_count = page["totalCount"].as_u64();
+                let _ = updates.send(Update::Catalog { games, cursor, has_next, total_count, append });
+            }
+            Err(error) => { let _ = updates.send(Update::CatalogFailed(error)); }
+        }
+    });
+    if let Err(error) = spawned { let _ = updates.send(Update::CatalogFailed(format!("Could not start catalog request: {error}"))); }
+}
+
 fn library(call: &Call<'_>) -> Result<Vec<Game>, String> {
     // The shell names the traversal; the core binds every continuation page to it.
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
