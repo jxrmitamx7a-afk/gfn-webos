@@ -50,6 +50,9 @@ const CURSOR_SLEEP_MS: &str = "3000";
 pub enum Update {
     Account(account::Progress),
     Art { url: String, pixels: Option<art::Pixels> },
+    /// One page of NVIDIA's public Store catalog.
+    Catalog { games: Vec<account::Game>, cursor: String, has_next: bool, total_count: Option<u64>, append: bool },
+    CatalogFailed(String),
     Bluetooth(bluetooth::Snapshot),
     /// Published releases newer than this build, newest first.
     Releases(Vec<release::Release>),
