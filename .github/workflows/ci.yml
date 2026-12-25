@@ -1,10 +1,10 @@
-# Tests on every push to main and the catalog feature branch, and every pull request.
+# Tests on main and feature branches, and every pull request.
 # A vX.Y.Z tag builds the .ipk and attaches it to a draft release.
 name: CI
 
 on:
   push:
-    branches: [main, feature/public-catalog]
+    branches: [main, feature/public-catalog, feature/usb-mouse-keyboard]
     tags: ["v*"]
   pull_request:
 
